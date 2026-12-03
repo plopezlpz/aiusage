@@ -104,6 +104,10 @@ func benefitGrantLines(b benefitGroup, width int, now time.Time) []string {
 	for _, grant := range b.sortedGrants() {
 		expiry, warning := benefitExpiryText(grant.ExpiresAt, grant.NoExpiry, now)
 		amount := b.amountText(grant.Amount)
+		_, typedReset := claudeResetKinds[b.Kind]
+		if (b.Kind == "api_promo" || typedReset) && grant.Label != "" {
+			amount += " · " + grant.Label
+		}
 		if grant.expired(now) {
 			amount += " (expired)"
 		}

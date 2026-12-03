@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 
-struct BenefitGrant: Decodable, Equatable, Identifiable {
+struct BenefitGrant: Codable, Equatable, Identifiable {
     let id: String
     let label: String
     let amount: Double
@@ -11,7 +11,7 @@ struct BenefitGrant: Decodable, Equatable, Identifiable {
     func expired(at now: Int64) -> Bool { expiresAt.map { $0 <= now } ?? false }
 }
 
-struct BenefitGroup: Decodable, Equatable {
+struct BenefitGroup: Codable, Equatable {
     let kind: String
     let total: Double?
     let unlimited: Bool?
@@ -22,9 +22,25 @@ struct BenefitGroup: Decodable, Equatable {
         switch kind {
         case "api_promo": return "API promo credits"
         case "limit_resets": return "Limit resets"
+        case "full_resets": return "Full resets"
+        case "fable_resets": return "Fable resets"
+        case "weekly_resets": return "Weekly resets"
+        case "session_resets": return "5-hour resets"
         case "banked_resets": return "Banked resets"
         default: return "Credits"
         }
+    }
+
+    static let resetKinds: Set<String> = ["limit_resets", "banked_resets", "full_resets", "fable_resets", "weekly_resets", "session_resets"]
+    static let claudeResetKinds: Set<String> = ["full_resets", "fable_resets", "weekly_resets", "session_resets"]
+
+    var isReset: Bool { Self.resetKinds.contains(kind) }
+
+    // Claude reset grants carry descriptive labels ("One full limit reset …").
+    func grantText(_ grant: BenefitGrant) -> String {
+        if kind == "api_promo", !grant.label.isEmpty { return "\(amountText(grant.amount)) · \(grant.label)" }
+        guard Self.claudeResetKinds.contains(kind), !grant.label.isEmpty else { return amountText(grant.amount) }
+        return grant.amount == 1 ? grant.label : "\(grant.label) ×\(Int64(grant.amount))"
     }
 
     var sortedGrants: [BenefitGrant] {
@@ -36,31 +52,41 @@ struct BenefitGroup: Decodable, Equatable {
     }
 
     var missingAmount: Double {
-        guard let total else { return 0 }
-        return max(0, total - (grants ?? []).reduce(0) { $0 + $1.amount })
+        balanceAfter { _ in true } ?? 0
     }
 
     var missingText: String {
         let resetAmount = missingAmount == 1 ? "1 reset" : "\(Int64(missingAmount)) resets"
-        let amount = kind == "banked_resets" || kind == "limit_resets" ? resetAmount : amountText(missingAmount)
+        let amount = isReset ? resetAmount : amountText(missingAmount)
         return "Expiration details unavailable for " + amount
     }
 
     var expandable: Bool {
         let count = grants?.count ?? 0
-        return count > 1 || count > 0 && missingAmount > 0
+        return count > 1 || count > 0 && (missingAmount > 0 || kind == "api_promo")
     }
 
     func amountText(_ amount: Double) -> String {
         switch kind {
         case "api_promo": return "$" + amount.formatted(.number.precision(.fractionLength(2)))
-        case "limit_resets", "banked_resets": return "\(Int64(amount)) available"
+        case _ where isReset: return "\(Int64(amount)) available"
         default: return "\(amount.formatted(.number.precision(.fractionLength(0...6)))) credits"
         }
     }
 
     func available(at now: Int64) -> Double? {
-        total.map { max(0, $0 - (grants ?? []).filter { $0.expired(at: now) }.reduce(0) { $0 + $1.amount }) }
+        balanceAfter { $0.expired(at: now) }
+    }
+
+    private func balanceAfter(_ subtract: (BenefitGrant) -> Bool) -> Double? {
+        guard let total, let grants, !grants.isEmpty else { return total }
+        if kind == "api_promo" {
+            let cents = grants.filter(subtract).reduce(Int64((total * 100).rounded())) {
+                $0 - Int64(($1.amount * 100).rounded())
+            }
+            return max(0, Double(cents) / 100)
+        }
+        return max(0, total - grants.filter(subtract).reduce(0) { $0 + $1.amount })
     }
 
     func valueText(at now: Int64) -> String {
@@ -91,10 +117,7 @@ struct BenefitGroup: Decodable, Equatable {
         }
         let seconds = nearest - now
         let text: String
-        if seconds < 60 { text = "<1m" }
-        else if seconds < 3600 { text = "\(Int(ceil(Double(seconds) / 60)))m" }
-        else if seconds < 86400 { text = "\(Int(ceil(Double(seconds) / 3600)))h" }
-        else if seconds <= 172800 { text = "\(Int(ceil(Double(seconds) / 86400)))d" }
+        if full.warning { text = compactDuration(TimeInterval(seconds)) }
         else { text = Date(timeIntervalSince1970: TimeInterval(nearest)).formatted(.dateTime.month(.abbreviated).day()) }
         // Asterisk preserves the distinction between nearest and nearest *known*.
         let incomplete = missingAmount > 0 || active.contains { $0.expiresAt == nil && $0.noExpiry != true }
@@ -136,10 +159,10 @@ struct DashboardBenefit: Decodable, Equatable, Identifiable {
         func validText(_ value: String, max: Int) -> Bool {
             value.utf8.count <= max && value == value.trimmingCharacters(in: .whitespacesAndNewlines) && !value.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) || CharacterSet.illegalCharacters.contains($0) || $0.properties.generalCategory == .format }
         }
-        let reset = group.kind == "banked_resets" || group.kind == "limit_resets"
+        let reset = group.isReset
         func validAmount(_ n: Double) -> Bool { n.isFinite && n >= 0 && n <= 1e12 && (!reset || n.rounded(.down) == n) }
         guard !id.isEmpty, !provider.isEmpty, !product.isEmpty,
-              ["api_promo", "limit_resets", "banked_resets", "credits"].contains(group.kind),
+              group.isReset || ["api_promo", "credits"].contains(group.kind),
               validText(group.note ?? "", max: 512), (group.grants?.count ?? 0) <= 1000 else {
             throw DashboardDataError.invalid("Invalid benefit group.")
         }
@@ -151,7 +174,7 @@ struct DashboardBenefit: Decodable, Equatable, Identifiable {
             guard timestamp >= 1_577_836_800, timestamp <= generatedAt + 300 else { throw DashboardDataError.invalid("Invalid benefit timestamp.") }
         }
         var ids = Set<String>()
-        var sum = 0.0
+        var sum = 0.0, cents: Int64 = 0
         for grant in group.grants ?? [] {
             guard !grant.id.isEmpty, validText(grant.id, max: 256), ids.insert(grant.id).inserted,
                   validText(grant.label, max: 128), validAmount(grant.amount), grant.amount > 0 else {
@@ -160,9 +183,11 @@ struct DashboardBenefit: Decodable, Equatable, Identifiable {
             if let expires = grant.expiresAt {
                 guard expires >= 1_577_836_800, expires <= 7_258_118_400, grant.noExpiry != true else { throw DashboardDataError.invalid("Invalid benefit expiration.") }
             }
-            sum += grant.amount
+            if group.kind == "api_promo" { cents += Int64((grant.amount * 100).rounded()) }
+            else { sum += grant.amount }
         }
-        if !(group.grants ?? []).isEmpty, group.total == nil || sum > (group.total ?? 0) + 0.000001 {
+        let total = group.total ?? 0
+        if !(group.grants ?? []).isEmpty, group.total == nil || sum > total + 0.000001 || (group.kind == "api_promo" && cents > Int64((total * 100).rounded())) {
             throw DashboardDataError.invalid("Benefit grants exceed balance.")
         }
     }
@@ -178,10 +203,7 @@ func benefitExpiry(_ timestamp: Int64?, noExpiry: Bool = false, now: Int64) -> B
     guard let timestamp else { return BenefitExpiry(text: "Expiry unknown", warning: false) }
     let seconds = timestamp - now
     if seconds <= 0 { return BenefitExpiry(text: "Expired", warning: false) }
-    if seconds < 60 { return BenefitExpiry(text: "Expires in <1m", warning: true) }
-    if seconds < 3600 { return BenefitExpiry(text: "Expires in \(Int(ceil(Double(seconds) / 60)))m", warning: true) }
-    if seconds < 86400 { return BenefitExpiry(text: "Expires in \(Int(ceil(Double(seconds) / 3600)))h", warning: true) }
-    if seconds <= 172800 { return BenefitExpiry(text: "Expires in \(Int(ceil(Double(seconds) / 86400)))d", warning: true) }
+    if seconds <= 172800 { return BenefitExpiry(text: "Expires in \(compactDuration(TimeInterval(seconds)))", warning: true) }
     let date = Date(timeIntervalSince1970: TimeInterval(timestamp)).formatted(.dateTime.month(.abbreviated).day().year())
     return BenefitExpiry(text: "Expires \(date)", warning: false)
 }
@@ -217,7 +239,9 @@ struct BenefitRow: View {
                 ForEach(group.sortedGrants) { grant in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(alignment: .firstTextBaseline) {
-                            Text(group.amountText(grant.amount) + (grant.expired(at: now) ? " (expired)" : ""))
+                            Text(group.grantText(grant) + (grant.expired(at: now) ? " (expired)" : ""))
+                                .lineLimit(1)
+                                .help(group.grantText(grant))
                             Spacer(minLength: 6)
                             expiration(benefitExpiry(grant.expiresAt, noExpiry: grant.noExpiry == true, now: now))
                         }
@@ -237,10 +261,10 @@ struct BenefitRow: View {
             }
             if benefit.provider == "Claude", group.total == nil {
                 if group.kind == "api_promo" {
-                    Link("API billing not connected · Open billing", destination: URL(string: "https://platform.claude.com/settings/billing")!)
+                    Link("View promotional credits in your browser", destination: URL(string: "https://platform.claude.com/settings/billing")!)
                         .font(.caption).padding(.leading, DashboardColumns.labelInset)
                 } else {
-                    Link("Check availability in Claude", destination: URL(string: "https://claude.ai/settings/usage")!)
+                    Link("View banked resets in Claude → Settings → Usage", destination: URL(string: "https://claude.ai/settings/usage")!)
                         .font(.caption).padding(.leading, DashboardColumns.labelInset)
                 }
             }
@@ -249,7 +273,8 @@ struct BenefitRow: View {
                     .font(.caption).foregroundStyle(.secondary).padding(.leading, 22)
             }
         }
-        .padding(.horizontal, DashboardColumns.horizontalPadding)
+        .padding(.leading, DashboardColumns.leadingPadding)
+        .padding(.trailing, DashboardColumns.trailingPadding)
         .help(helpText(at: now))
     }
 
@@ -266,7 +291,9 @@ struct BenefitRow: View {
                 .help(expiry.text + "\n* = nearest known expiration; some dates are unavailable")
         }
         .overlay(alignment: .leading) {
-            disclosure(group).offset(x: -10)
+            disclosure(group)
+                .frame(width: DashboardColumns.gutterIcon)
+                .offset(x: DashboardColumns.gutterIconOffset)
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
@@ -289,7 +316,7 @@ struct BenefitRow: View {
         var parts = ["\(benefit.group.title): \(benefit.group.valueText(at: now))", benefit.group.expiry(at: now).text,
                      "* = nearest known expiration; some dates are unavailable", benefit.group.note ?? "", "Source: \(benefit.source)"]
         for grant in benefit.group.sortedGrants {
-            if let stamp = grant.expiresAt { parts.append("\(benefit.group.amountText(grant.amount)): \(exactBenefitDate(stamp))") }
+            if let stamp = grant.expiresAt { parts.append("\(benefit.group.grantText(grant)): \(exactBenefitDate(stamp))") }
         }
         if let stamp = benefit.updatedAt { parts.append("Last success: \(exactBenefitDate(stamp))") }
         return parts.filter { !$0.isEmpty }.joined(separator: "\n")

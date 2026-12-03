@@ -6,12 +6,14 @@ struct DashboardView: View {
 
     @ObservedObject var store: DashboardStore
     let onSizeChange: (CGSize) -> Void
+    var openBilling: (() -> Void)?
     @State private var selectedID: String?
     @State private var originatingQuotaID: String?
     @State private var expandedBenefitIDs: Set<String> = []
     @StateObject private var visibility: RowVisibility
 
-    init(store: DashboardStore, onSizeChange: @escaping (CGSize) -> Void, visibility: RowVisibility = RowVisibility()) {
+    init(store: DashboardStore, onSizeChange: @escaping (CGSize) -> Void, visibility: RowVisibility = RowVisibility(), openBilling: (() -> Void)? = nil) {
+        self.openBilling = openBilling
         self.store = store
         self.onSizeChange = onSizeChange
         _visibility = StateObject(wrappedValue: visibility)
@@ -81,6 +83,9 @@ struct DashboardView: View {
                 Text("AI Usage")
                     .font(.headline)
                 Spacer(minLength: 8)
+                if let openBilling {
+                    Button("Billing…", action: openBilling).buttonStyle(HeaderButtonStyle()).help("Open Claude Console billing in your default browser")
+                }
                 Button("Quit") { NSApp.terminate(nil) }
                     .buttonStyle(HeaderButtonStyle())
                     .focused($focusedControl, equals: .quit)
@@ -219,7 +224,7 @@ struct DashboardView: View {
     }
 
     private func providerUpdate(_ group: QuotaGroup) -> some View {
-        Text("Updated \(relativeTime(group.quotas.compactMap(\.updatedAt).max()))")
+        Text("Updated \(relativeTime((group.quotas.compactMap(\.updatedAt) + group.benefits.compactMap(\.updatedAt)).max()))")
             .font(.caption)
             .foregroundStyle(.secondary)
     }
@@ -261,12 +266,13 @@ struct DashboardView: View {
             .overlay(alignment: .leading) {
                 if quotaNeedsAttention(quota) {
                     quotaStatusIcon(quota)
-                        .frame(width: 10)
-                        .offset(x: -DashboardColumns.horizontalPadding)
+                        .frame(width: DashboardColumns.gutterIcon)
+                        .offset(x: DashboardColumns.gutterIconOffset)
                 }
             }
             .contentShape(Rectangle())
-            .padding(.horizontal, DashboardColumns.horizontalPadding)
+            .padding(.leading, DashboardColumns.leadingPadding)
+            .padding(.trailing, DashboardColumns.trailingPadding)
         }
         .buttonStyle(.plain)
         .focused($focusedControl, equals: .quota(quota.id))
@@ -611,20 +617,26 @@ func compactResetText(_ timestamp: Int64?, now: Date = Date()) -> String {
     guard let timestamp else { return "—" }
     let interval = Date(timeIntervalSince1970: TimeInterval(timestamp)).timeIntervalSince(now)
     if interval <= 0 { return "Due" }
-    if interval < 60 { return "<1m" }
-    if interval < 3600 { return "\(Int(interval / 60))m" }
-    if interval < 86400 { return "\(Int(interval / 3600))h \(Int(interval.truncatingRemainder(dividingBy: 3600) / 60))m" }
-    return "\(Int(ceil(interval / 86400)))d"
+    return compactDuration(interval)
+}
+
+func compactDuration(_ interval: TimeInterval) -> String {
+    let minutes = Int(interval / 60)
+    let hours = minutes / 60
+    if hours >= 24 {
+        return hours % 24 == 0 ? "\(hours / 24)d" : "\(hours / 24)d \(hours % 24)h"
+    }
+    if hours > 0 {
+        return minutes % 60 == 0 ? "\(hours)h" : "\(hours)h \(minutes % 60)m"
+    }
+    return minutes > 0 ? "\(minutes)m" : "<1m"
 }
 
 private func resetText(_ timestamp: Int64?) -> String {
     guard let timestamp else { return "Reset unknown" }
     let interval = Date(timeIntervalSince1970: TimeInterval(timestamp)).timeIntervalSinceNow
     if interval <= 0 { return "Reset due" }
-    if interval < 60 { return "Resets in <1m" }
-    if interval < 3600 { return "Resets in \(Int(interval / 60))m" }
-    if interval < 86400 { return "Resets in \(Int(interval / 3600))h \(Int(interval.truncatingRemainder(dividingBy: 3600) / 60))m" }
-    return "Resets in \(Int(ceil(interval / 86400)))d"
+    return "Resets in \(compactDuration(interval))"
 }
 
 func updateText(_ quota: DashboardQuota) -> String {
@@ -642,12 +654,10 @@ private func relativeTime(_ timestamp: Int64?) -> String {
     guard let timestamp else { return "unknown" }
     let seconds = max(0, Int(Date().timeIntervalSince1970) - Int(timestamp))
     if seconds < 60 { return "just now" }
-    if seconds < 3600 { return "\(seconds / 60)m ago" }
-    if seconds < 86400 { return "\(seconds / 3600)h ago" }
-    return "\(seconds / 86400)d ago"
+    return "\(compactDuration(TimeInterval(seconds))) ago"
 }
 
 private func exactDate(_ timestamp: Int64?) -> String {
     guard let timestamp else { return "Unknown" }
-    return Date(timeIntervalSince1970: TimeInterval(timestamp)).formatted(date: .abbreviated, time: .standard)
+    return Date(timeIntervalSince1970: TimeInterval(timestamp)).formatted(date: .abbreviated, time: .shortened)
 }

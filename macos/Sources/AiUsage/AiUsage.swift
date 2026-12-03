@@ -245,6 +245,12 @@ final class DashboardStore: ObservableObject {
         }
     }
 
+    var refreshBilling: (() -> Void)?
+
+    func billingDidChange() {
+        if refreshKind != nil { pendingRefresh = pendingRefresh ?? .cache } else { request(.cache) }
+    }
+
     func request(_ kind: DashboardRefresh) {
         request(kind, resetFired: false)
     }
@@ -255,6 +261,7 @@ final class DashboardStore: ObservableObject {
             pendingRefresh = queuedDashboardRefresh(active: active, pending: pendingRefresh, incoming: kind, resetFired: resetFired)
             return
         }
+        if kind != .cache { refreshBilling?() }
         isRefreshing = true
         refreshKind = kind
         let executable = self.executable
@@ -775,6 +782,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         defer: false
     )
     private var store: DashboardStore?
+    private var billing: ClaudeBillingConnection?
     private var statusItemClickMonitor: Any?
     private var outsideClickMonitor: Any?
     private var panelVisibilityGeneration = 0
@@ -809,7 +817,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         let store = DashboardStore(executable: executable)
         self.store = store
-        let view = DashboardView(store: store) { [weak self] size in self?.resizePanel(to: size) }
+        let billing = ClaudeBillingConnection { [weak store] in store?.billingDidChange() }
+        self.billing = billing
+        store.refreshBilling = { [weak billing] in billing?.refresh() }
+        let view = DashboardView(store: store, onSizeChange: { [weak self] size in self?.resizePanel(to: size) }, openBilling: { [weak self] in self?.hidePanel(); NSWorkspace.shared.open(ClaudeBillingConnection.consoleURL) })
         install(view: view)
         store.start()
 
@@ -1004,11 +1015,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func showQuitMenu(from button: NSStatusBarButton, event: NSEvent) {
         let menu = NSMenu()
+        let manage = NSMenuItem(title: "Manage local Claude billing data…", action: #selector(showBillingData), keyEquivalent: "")
+        manage.target = self
+        menu.addItem(manage)
+        menu.addItem(.separator())
         let quit = NSMenuItem(title: "Quit AI Usage", action: #selector(quitApplication), keyEquivalent: "q")
         quit.target = self
         menu.addItem(quit)
         NSMenu.popUpContextMenu(menu, with: event, for: button)
     }
+
+    @objc private func showBillingData() { billing?.show() }
 
     @objc private func quitApplication() { NSApp.terminate(nil) }
 }

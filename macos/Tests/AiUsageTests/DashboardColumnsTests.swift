@@ -20,7 +20,7 @@ final class DashboardColumnsTests: XCTestCase {
                     Text(labels[index]).padding(.leading, DashboardColumns.labelInset).background(measured("label\(index)"))
                 } bar: {
                     Rectangle().fill(index < 2 ? Color.usageGreen : Color.clear)
-                        .frame(height: 8).background(measured("bar\(index)"))
+                        .frame(height: DashboardColumns.barHeight).background(measured("bar\(index)"))
                 } value: {
                     Text(values[index]).background(measured("value\(index)"))
                 } status: {
@@ -29,7 +29,8 @@ final class DashboardColumnsTests: XCTestCase {
                 .background(measured("row\(index)"))
             }
         }
-        .padding(.horizontal, DashboardColumns.horizontalPadding)
+        .padding(.leading, DashboardColumns.leadingPadding)
+        .padding(.trailing, DashboardColumns.trailingPadding)
         .padding(.vertical, 16)
         .frame(width: DashboardView.preferredWidth)
         .coordinateSpace(name: "columns")
@@ -39,7 +40,11 @@ final class DashboardColumnsTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         XCTAssertEqual(DashboardColumns.width, 430)
-        XCTAssertEqual(DashboardColumns.bar, 173)
+        XCTAssertEqual(DashboardColumns.bar, 165)
+        // Gutter icons sit fully inside the panel, clear of its edge and the label text.
+        let iconMinX = DashboardColumns.leadingPadding + DashboardColumns.gutterIconOffset
+        XCTAssertGreaterThanOrEqual(iconMinX, 6)
+        XCTAssertLessThanOrEqual(iconMinX + DashboardColumns.gutterIcon, DashboardColumns.leadingPadding + DashboardColumns.labelInset - 4)
         XCTAssertEqual(host.fittingSize.width, DashboardColumns.width, accuracy: 0.5)
         let bar = try XCTUnwrap(frames["bar0"])
         let value = try XCTUnwrap(frames["value0"])
@@ -56,6 +61,7 @@ final class DashboardColumnsTests: XCTestCase {
             let currentStatus = try XCTUnwrap(frames["status\(index)"])
             XCTAssertEqual(currentBar.minX, bar.minX, accuracy: 0.5)
             XCTAssertEqual(currentBar.width, DashboardColumns.bar, accuracy: 0.5)
+            XCTAssertEqual(currentBar.height, 14, accuracy: 0.5)
             XCTAssertEqual(currentValue.maxX, value.maxX, accuracy: 0.5)
             XCTAssertEqual(currentValue.height, value.height, accuracy: 0.5, "Value must remain on one line")
             XCTAssertEqual(currentStatus.maxX, status.maxX, accuracy: 0.5)

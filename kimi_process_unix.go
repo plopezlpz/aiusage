@@ -35,18 +35,28 @@ func terminateKimiCommand(cmd *exec.Cmd, group int) {
 }
 
 func readKimiToken(path string) (string, error) {
+	file, err := openPrivateKimiFile(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	return readBoundedKimiToken(file)
+}
+
+func openPrivateKimiFile(path string) (*os.File, error) {
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return "", errors.New("token file is unavailable or unsafe")
+		return nil, errors.New("Kimi private file is unavailable or unsafe")
 	}
 	file := os.NewFile(uintptr(fd), path)
-	defer file.Close()
 	var stat syscall.Stat_t
 	if err := syscall.Fstat(fd, &stat); err != nil {
-		return "", errors.New("inspect token file")
+		_ = file.Close()
+		return nil, errors.New("inspect Kimi private file")
 	}
 	if stat.Mode&syscall.S_IFMT != syscall.S_IFREG || stat.Mode&0o077 != 0 || stat.Uid != uint32(os.Geteuid()) {
-		return "", errors.New("token file must be a private regular file owned by the current user")
+		_ = file.Close()
+		return nil, errors.New("Kimi private file must be a private regular file owned by the current user")
 	}
-	return readBoundedKimiToken(file)
+	return file, nil
 }

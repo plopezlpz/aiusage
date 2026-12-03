@@ -37,6 +37,36 @@ func TestParseKimiUsageParsesCurrentQuotaShape(t *testing.T) {
 	}
 }
 
+func TestParseKimiUsageParsesLegacySnakeCaseAndMonthlyQuotaKeys(t *testing.T) {
+	now := time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)
+	input := fmt.Sprintf(`{
+		"code":0,
+		"data":{"kind":"ok","quota":{"usages":{
+			"limit_5h":{"used_ratio":0.25,"reset_time":%q},
+			"monthTotal":{"usedRatio":0.5,"resetAt":%q},
+			"monthCode":{"usedRatio":0.1,"resetAt":%q}
+		}}}
+	}`, now.Add(time.Hour).Format(time.RFC3339), now.Add(30*24*time.Hour).Format(time.RFC3339), now.Add(30*24*time.Hour).Format(time.RFC3339))
+
+	got, err := parseKimiUsage([]byte(input), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("quotas = %#v", got)
+	}
+	if got[0].Window != "5-hour" || got[0].RemainingPercentage != 75 {
+		t.Fatalf("5-hour quota = %#v", got[0])
+	}
+	if got[1].Window != "Monthly" || got[2].Window != "Monthly (Code)" {
+		t.Fatalf("monthly quotas = %#v", got[1:])
+	}
+	cache := kimiCacheFile{Version: cacheVersion, Provider: "Kimi Code", UpdatedAt: now, Quotas: got}
+	if err := validateKimiCache(cache, now); err != nil {
+		t.Fatalf("validate quota cache: %v", err)
+	}
+}
+
 func TestParseKimiUsageRejectsInvalidCurrentQuotaShape(t *testing.T) {
 	now := time.Now()
 	reset := now.Add(time.Hour).Format(time.RFC3339)

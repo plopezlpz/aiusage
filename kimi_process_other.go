@@ -22,6 +22,10 @@ func terminateKimiCommand(cmd *exec.Cmd, _ int) {
 	}
 }
 
+func openPrivateKimiFile(string) (*os.File, error) {
+	return nil, errors.New("Kimi private credentials require Unix")
+}
+
 func readKimiToken(path string) (string, error) {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {

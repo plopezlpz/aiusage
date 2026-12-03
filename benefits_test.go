@@ -67,6 +67,32 @@ func TestBenefitSummaryExpiryAndPartialDetails(t *testing.T) {
 	}
 }
 
+func TestValidatePromoGrantsUsesWholeCents(t *testing.T) {
+	total := 1e10 + 1
+	group := benefitGroup{Kind: "api_promo", Total: &total, Grants: []benefitGrant{{ID: "principal", Amount: 1e10}}}
+	for i := 0; i < 100; i++ {
+		group.Grants = append(group.Grants, benefitGrant{ID: fmt.Sprint(i), Amount: 0.01})
+	}
+	if err := validateBenefits([]benefitGroup{group}); err != nil {
+		t.Fatal(err)
+	}
+	total -= 0.01
+	if validateBenefits([]benefitGroup{group}) == nil {
+		t.Fatal("accepted grants exceeding the total by one cent")
+	}
+}
+
+func TestPromoGrantsUseWholeCents(t *testing.T) {
+	now := time.Now()
+	expires, total := now.Add(time.Hour).Unix(), 0.90
+	group := benefitGroup{Kind: "api_promo", Total: &total, Grants: []benefitGrant{
+		{Amount: 0.30, ExpiresAt: &expires}, {Amount: 0.60, ExpiresAt: &expires},
+	}}
+	if text, _ := group.expiry(now); group.missingAmount() != 0 || strings.Contains(text, "known") || *group.available(time.Unix(expires, 0)) != 0 {
+		t.Fatalf("complete grant inventory shown as partial: %s", text)
+	}
+}
+
 func TestBenefitWarningBoundary(t *testing.T) {
 	now := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -160,11 +186,18 @@ func TestMalformedCodexBenefitsPreserveSuccessfulCache(t *testing.T) {
 	}
 }
 
+func TestClaudeSurfaceRestrictedInventoryIsUnknownNotZero(t *testing.T) {
+	groups, err := parseClaudeBenefits([]byte(`{"cedar_ember":{"eligible":false,"ineligible_reason":"surface"}}`), time.Now())
+	if err != nil || len(groups) != 1 || groups[0].Total != nil || !strings.Contains(groups[0].Note, "does not report") {
+		t.Fatalf("expected a source-specific unavailable state: %#v %v", groups, err)
+	}
+}
+
 func TestClaudeBenefitsReadOnlySchema(t *testing.T) {
 	now := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
 	body := `{"cedar_ember":{"eligible":true,"grants":[{"id":"reset1","resets_left":2,"paused":false,"starts_at":"2026-10-01T00:00:00Z","ends_at":"2026-11-01T12:00:00Z"},{"id":"reset2","resets_left":1,"paused":false},{"id":"paused","resets_left":9,"paused":true}]}}`
 	client := claudeRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.Method != "GET" || r.URL.String() != claudeBenefitsEndpoint || r.Header.Get("Authorization") != "Bearer fake" {
+		if r.Method != "GET" || r.URL.String() != claudeBenefitsEndpoint || r.Header.Get("Authorization") != "Bearer fake" || r.Header.Get("User-Agent") != "aiusage" {
 			t.Fatal("unexpected reset request")
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
@@ -190,6 +223,51 @@ func TestClaudeBenefitsReadOnlySchema(t *testing.T) {
 		if _, err := parseClaudeBenefits([]byte(body), now); err == nil {
 			t.Fatal("malformed grant accepted")
 		}
+	}
+}
+
+func TestClaudeBenefitsSplitByResetKind(t *testing.T) {
+	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
+	body := `{"cedar_ember":{"eligible":true,"grants":[
+		{"id":"weekly","label":"Weekly fixture grant","resets_left":1,"paused":false,"type":"weekly","clears":["seven_day","seven_day_overage_included"],"gives_back_weekly":false,"ends_at":"2026-12-31T12:00:00Z"},
+		{"id":"fable1","label":"","resets_left":1,"type":"full","clears":["seven_day_overage_included"],"gives_back_weekly":true,"ends_at":"2027-02-01T12:00:00Z"},
+		{"id":"fable2","resets_left":2,"paused":false,"gives_back_weekly":true},
+		{"id":"full","resets_left":1,"paused":false,"clears":["five_hour","seven_day"]},
+		{"id":"session","resets_left":1,"paused":false,"clears":["five_hour"]},
+		{"id":"typed","resets_left":1,"paused":false,"type":"full","clears":["five_hour"]},
+		{"id":"later","resets_left":1,"paused":false,"gives_back_weekly":true,"starts_at":"2026-12-01T00:00:00Z"},
+		{"id":"empty","resets_left":0,"paused":false,"type":"full"},
+		{"id":"paused","resets_left":3,"paused":true,"type":"full"}]}}`
+	groups, err := parseClaudeBenefits([]byte(body), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]benefitGroup{}
+	var order []string
+	for _, group := range groups {
+		got[group.Kind] = group
+		order = append(order, group.Kind)
+	}
+	if !reflect.DeepEqual(order, []string{"full_resets", "fable_resets", "weekly_resets", "session_resets"}) {
+		t.Fatalf("order %v", order)
+	}
+	for kind, want := range map[string]float64{"full_resets": 2, "fable_resets": 3, "weekly_resets": 1, "session_resets": 1} {
+		if g := got[kind]; g.Total == nil || *g.Total != want {
+			t.Fatalf("%s total %#v", kind, g)
+		}
+	}
+	if text := strings.Join(benefitGrantLines(got["weekly_resets"], 100, now), " "); !strings.Contains(text, "Weekly fixture grant") {
+		t.Fatal(text)
+	}
+	if got["weekly_resets"].Grants[0].Label != "Weekly fixture grant" || got["fable_resets"].Grants[0].Label != "Fable reset" {
+		t.Fatalf("labels %#v", got)
+	}
+	if got["fable_resets"].title() != "Fable resets" || got["full_resets"].title() != "Full resets" {
+		t.Fatal("titles")
+	}
+	none, err := parseClaudeBenefits([]byte(`{"cedar_ember":{"eligible":true,"grants":[{"id":"p","resets_left":1,"paused":true}]}}`), now)
+	if err != nil || len(none) != 1 || none[0].Kind != "limit_resets" || none[0].Total == nil || *none[0].Total != 0 {
+		t.Fatalf("no usable grants %#v %v", none, err)
 	}
 }
 

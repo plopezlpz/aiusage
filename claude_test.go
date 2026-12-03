@@ -61,7 +61,7 @@ func TestFetchClaudeUsageUsesExactPrivateOAuthRequestAndParsesPercentages(t *tes
 		if got := request.Header.Get("Authorization"); got != "Bearer test-secret" {
 			t.Fatalf("authorization header = %q", got)
 		}
-		if request.Header.Get("Accept") != "application/json" || request.Header.Get("anthropic-beta") != "oauth-2025-04-20" {
+		if request.Header.Get("User-Agent") != "aiusage" || request.Header.Get("Accept") != "application/json" || request.Header.Get("anthropic-beta") != "oauth-2025-04-20" {
 			t.Fatalf("headers = %#v", request.Header)
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil

@@ -1714,13 +1714,28 @@ func resetLabel(q quota) string {
 	if d <= 0 {
 		return "reset due"
 	}
-	if d < time.Minute {
-		return "resets in <1m"
+	return "resets in " + compactDuration(d)
+}
+
+func compactDuration(d time.Duration) string {
+	minutes := int64(d / time.Minute)
+	hours := minutes / 60
+	switch {
+	case hours >= 24:
+		if hours%24 == 0 {
+			return fmt.Sprintf("%dd", hours/24)
+		}
+		return fmt.Sprintf("%dd %dh", hours/24, hours%24)
+	case hours > 0:
+		if minutes%60 == 0 {
+			return fmt.Sprintf("%dh", hours)
+		}
+		return fmt.Sprintf("%dh %dm", hours, minutes%60)
+	case minutes > 0:
+		return fmt.Sprintf("%dm", minutes)
+	default:
+		return "<1m"
 	}
-	if d < 24*time.Hour {
-		return fmt.Sprintf("resets in %dh %02dm", int(d.Hours()), int(d.Minutes())%60)
-	}
-	return fmt.Sprintf("resets in %dd", int(math.Ceil(d.Hours()/24)))
 }
 
 func freshness(t time.Time) string {
@@ -1732,16 +1747,10 @@ func freshnessAt(t, now time.Time) string {
 		return "unknown"
 	}
 	age := max(time.Duration(0), now.Sub(t))
-	switch {
-	case age < time.Minute:
+	if age < time.Minute {
 		return "just now"
-	case age < time.Hour:
-		return fmt.Sprintf("%dm ago", int(age/time.Minute))
-	case age < 24*time.Hour:
-		return fmt.Sprintf("%dh ago", int(age/time.Hour))
-	default:
-		return fmt.Sprintf("%dd ago", int(age/(24*time.Hour)))
 	}
+	return compactDuration(age) + " ago"
 }
 
 func (m *model) reload() {
@@ -1760,6 +1769,7 @@ func (m *model) reloadAt(now time.Time) {
 	if claudeErr == nil && cacheStateNewerThan(m.claudeErrorAt, claudeCache.AttemptedAt, claudeCache.UpdatedAt) {
 		m.claudeError, m.claudeErrorAt = "", time.Time{}
 	}
+	hasPlatform := m.appendClaudePlatform(now)
 	if claudeErr == nil {
 		product := "Code"
 		if plan := claudePlanTitle(claudeCache.SubscriptionType, claudeCache.RateLimitTier); plan != "" {
@@ -1818,7 +1828,11 @@ func (m *model) reloadAt(now time.Time) {
 		}
 		if claudeCache.Benefits != nil {
 			state := claudeCache.Benefits
-			groups := append([]benefitGroup{unavailableClaudeBenefits()[0]}, state.Groups...)
+			var groups []benefitGroup
+			if !hasPlatform {
+				groups = append(groups, unavailableClaudeBenefits()[0])
+			}
+			groups = append(groups, state.Groups...)
 			if len(state.Groups) == 0 {
 				groups = append(groups, unavailableClaudeBenefits()[1])
 			}
@@ -1874,7 +1888,7 @@ func (m *model) reloadAt(now time.Time) {
 				UpdatedAt:   kimiCache.UpdatedAt,
 				AttemptedAt: currentAttempt(kimiCache.AttemptedAt, m.kimiError, m.kimiErrorAt),
 				Failure:     kimiFailure,
-				Source:      "Kimi local server (experimental)",
+				Source:      "Kimi usage API / local server (experimental)",
 				Detail:      fmt.Sprintf("Used: %s of %s", formatPercent(q.Used), formatPercent(q.Limit)),
 				Stale:       kimiFailure != "" || quotaIsStale(kimiCache.UpdatedAt, &reset, now),
 			})

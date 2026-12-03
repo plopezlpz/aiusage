@@ -63,11 +63,14 @@ type kimiUsageResponse struct {
 }
 
 type kimiUsageQuota struct {
-	UsedRatio *float64 `json:"usedRatio"`
-	ResetAt   *string  `json:"resetAt"`
+	UsedRatio      *float64 `json:"usedRatio"`
+	UsedRatioSnake *float64 `json:"used_ratio"`
+	ResetAt        *string  `json:"resetAt"`
+	ResetTime      *string  `json:"reset_time"`
 }
 
 type kimiUsageWindow struct {
+	Label  string `json:"-"`
 	Window *struct {
 		Duration *int64  `json:"duration"`
 		Unit     *string `json:"unit"`
@@ -87,7 +90,7 @@ func kimiCachePath() (string, error) {
 	return providerCachePath("kimi.json")
 }
 
-func kimiTokenPath() (string, error) {
+func kimiHome() (string, error) {
 	home := os.Getenv("KIMI_CODE_HOME")
 	if home == "" {
 		userHome, err := os.UserHomeDir()
@@ -95,6 +98,14 @@ func kimiTokenPath() (string, error) {
 			return "", fmt.Errorf("find user home: %w", err)
 		}
 		home = filepath.Join(userHome, ".kimi-code")
+	}
+	return home, nil
+}
+
+func kimiTokenPath() (string, error) {
+	home, err := kimiHome()
+	if err != nil {
+		return "", err
 	}
 	return filepath.Join(home, "server.token"), nil
 }
@@ -141,7 +152,7 @@ func collectKimiWith(parent context.Context, factory kimiCommandFactory, now tim
 	tokenPath, err := kimiTokenPath()
 	var quotas []kimiCachedQuota
 	if err == nil {
-		quotas, err = fetchKimi(ctx, factory, tokenPath, now)
+		quotas, err = collectKimiQuotas(ctx, factory, tokenPath, now)
 	}
 	if parentCollectionCanceled(parent) {
 		return kimiCacheFile{}, context.Canceled
@@ -434,26 +445,42 @@ func parseKimiUsage(body []byte, now time.Time) ([]kimiCachedQuota, error) {
 
 func kimiUsageWindowsFromQuota(usages map[string]kimiUsageQuota) []kimiUsageWindow {
 	definitions := []struct {
-		key      string
+		keys     []string
 		duration int64
 		unit     string
+		label    string
 	}{
-		{key: "limit5h", duration: 5, unit: "hour"},
-		{key: "limit7d", duration: 7, unit: "day"},
+		{keys: []string{"limit5h", "limit_5h"}, duration: 5, unit: "hour"},
+		{keys: []string{"limit7d", "limit_7d"}, duration: 7, unit: "day"},
+		{keys: []string{"monthTotal", "month_total"}, duration: 1, unit: "month", label: "Monthly"},
+		{keys: []string{"monthCode", "month_code"}, duration: 1, unit: "month", label: "Monthly (Code)"},
 	}
 	windows := make([]kimiUsageWindow, 0, len(definitions))
 	for _, definition := range definitions {
-		usage, ok := usages[definition.key]
+		var usage kimiUsageQuota
+		var ok bool
+		for _, key := range definition.keys {
+			if usage, ok = usages[key]; ok {
+				break
+			}
+		}
 		if !ok {
 			continue
 		}
 		usedRatio := usage.UsedRatio
+		if usedRatio == nil {
+			usedRatio = usage.UsedRatioSnake
+		}
 		if usedRatio == nil || math.IsNaN(*usedRatio) || math.IsInf(*usedRatio, 0) || *usedRatio < 0 || *usedRatio > 1 {
 			windows = append(windows, kimiUsageWindow{Used: usedRatio})
 			continue
 		}
 		used := *usedRatio * 100
 		limit := 100.0
+		resetAt := usage.ResetAt
+		if resetAt == nil {
+			resetAt = usage.ResetTime
+		}
 		windows = append(windows, kimiUsageWindow{
 			Window: &struct {
 				Duration *int64  `json:"duration"`
@@ -461,7 +488,8 @@ func kimiUsageWindowsFromQuota(usages map[string]kimiUsageQuota) []kimiUsageWind
 			}{Duration: &definition.duration, Unit: &definition.unit},
 			Used:    &used,
 			Limit:   &limit,
-			ResetAt: usage.ResetAt,
+			ResetAt: resetAt,
+			Label:   definition.label,
 		})
 	}
 	return windows
@@ -492,8 +520,12 @@ func parseKimiWindow(window kimiUsageWindow, now time.Time) (kimiCachedQuota, er
 		return kimiCachedQuota{}, errors.New("Kimi quota reset_at is invalid")
 	}
 	duration := *window.Window.Duration
+	label := window.Label
+	if label == "" {
+		label = kimiWindowLabel(duration, unit)
+	}
 	return kimiCachedQuota{
-		Window:              kimiWindowLabel(duration, unit),
+		Window:              label,
 		WindowDuration:      duration,
 		WindowUnit:          unit,
 		Used:                *window.Used,
@@ -535,6 +567,13 @@ func kimiWindowLabel(duration int64, unit string) string {
 		return "1 " + unit
 	}
 	return fmt.Sprintf("%d %ss", duration, unit)
+}
+
+func validKimiWindowLabel(label string, duration int64, unit string) bool {
+	if label == kimiWindowLabel(duration, unit) {
+		return true
+	}
+	return duration == 1 && unit == "month" && (label == "Monthly" || label == "Monthly (Code)")
 }
 
 func orderKimiQuotas(quotas []kimiCachedQuota) {
@@ -585,7 +624,7 @@ func validateKimiCache(cache kimiCacheFile, now time.Time) error {
 	}
 	seen := make(map[string]bool, len(cache.Quotas))
 	for _, quota := range cache.Quotas {
-		if !knownKimiWindowUnit(quota.WindowUnit) || !validKimiWindowDuration(quota.WindowDuration, quota.WindowUnit) || quota.Window != kimiWindowLabel(quota.WindowDuration, quota.WindowUnit) {
+		if !knownKimiWindowUnit(quota.WindowUnit) || !validKimiWindowDuration(quota.WindowDuration, quota.WindowUnit) || !validKimiWindowLabel(quota.Window, quota.WindowDuration, quota.WindowUnit) {
 			return errors.New("Kimi cache window is invalid")
 		}
 		if seen[quota.Window] {

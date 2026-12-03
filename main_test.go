@@ -406,12 +406,14 @@ func TestFreshnessMatchesTrayRelativeTime(t *testing.T) {
 		at   time.Time
 		want string
 	}{
-		"unknown": {want: "unknown"},
-		"future":  {at: now.Add(time.Minute), want: "just now"},
-		"seconds": {at: now.Add(-59 * time.Second), want: "just now"},
-		"minutes": {at: now.Add(-2 * time.Minute), want: "2m ago"},
-		"hours":   {at: now.Add(-2 * time.Hour), want: "2h ago"},
-		"days":    {at: now.Add(-48 * time.Hour), want: "2d ago"},
+		"unknown":       {want: "unknown"},
+		"future":        {at: now.Add(time.Minute), want: "just now"},
+		"seconds":       {at: now.Add(-59 * time.Second), want: "just now"},
+		"minutes":       {at: now.Add(-2 * time.Minute), want: "2m ago"},
+		"hours":         {at: now.Add(-2 * time.Hour), want: "2h ago"},
+		"hours/minutes": {at: now.Add(-24*time.Hour + time.Second), want: "23h 59m ago"},
+		"days":          {at: now.Add(-48 * time.Hour), want: "2d ago"},
+		"days/hours":    {at: now.Add(-53*time.Hour + time.Second), want: "2d 4h ago"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := freshnessAt(test.at, now); got != test.want {

@@ -210,6 +210,7 @@ func fetchClaudeJSON(ctx context.Context, client claudeHTTPDoer, token, endpoint
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("anthropic-beta", "oauth-2025-04-20")
+	request.Header.Set("User-Agent", "aiusage")
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, errors.New("request Claude OAuth usage failed")
